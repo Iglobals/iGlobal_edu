@@ -77,8 +77,14 @@
                     </select>
                 </div>
                 <div>
-                    <label class="block text-sm font-semibold text-gray-700 mb-2">Image URL *</label>
-                    <input type="url" name="image_url" required placeholder="https://..." class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#6B2D5C] focus:border-transparent">
+                    <label class="block text-sm font-semibold text-gray-700 mb-2">Book Cover *</label>
+                    <input type="url" id="bookImageUrl" name="image_url" required placeholder="Choose a photo or paste an image link" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#6B2D5C] focus:border-transparent">
+                    <div class="mt-2 flex items-center gap-3">
+                        <label for="bookImageFile" class="inline-flex cursor-pointer items-center rounded-lg bg-[#6B2D5C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#542349]">Choose image</label>
+                        <input type="file" id="bookImageFile" accept="image/jpeg,image/png,image/gif,image/webp" class="sr-only">
+                        <span id="bookImageStatus" class="text-sm text-gray-500">JPG, PNG, GIF or WebP</span>
+                    </div>
+                    <img id="bookImagePreview" alt="Book cover preview" class="mt-3 hidden h-40 w-28 rounded-lg border border-gray-200 object-cover">
                 </div>
             </div>
 
@@ -416,6 +422,7 @@
 
     // Before form submit, inject docx hidden fields if in docx mode
     document.getElementById('bookForm').addEventListener('submit', function(e) {
+        if (window.bookCoverUploadPending) { e.preventDefault(); alert('Please wait for the cover image upload to finish.'); return; }
         const type = document.querySelector('input[name="content_type"]:checked').value;
 
         if (type === 'chapters') {
@@ -441,5 +448,6 @@
             });
         }
     });
+    document.addEventListener('DOMContentLoaded', setupBookCoverUpload);
 </script>
 {% endblock %}

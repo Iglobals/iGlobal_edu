@@ -198,8 +198,14 @@
           </select>
         </div>
         <div>
-          <label class="block text-xs font-semibold text-gray-600 mb-1">Image URL *</label>
-          <input type="url" name="image_url" value="{{ book.image_url }}" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#6B2D5C]">
+          <label class="block text-xs font-semibold text-gray-600 mb-1">Book Cover *</label>
+          <input type="url" id="bookImageUrl" name="image_url" value="{{ book.image_url }}" required placeholder="Choose a photo or paste an image link" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#6B2D5C]">
+          <div class="mt-2 flex items-center gap-3">
+            <label for="bookImageFile" class="inline-flex cursor-pointer items-center rounded-lg bg-[#6B2D5C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#542349]">Change image</label>
+            <input type="file" id="bookImageFile" accept="image/jpeg,image/png,image/gif,image/webp" class="sr-only">
+            <span id="bookImageStatus" class="text-xs text-gray-500">JPG, PNG, GIF or WebP</span>
+          </div>
+          <img id="bookImagePreview" src="{{ book.image_url }}" alt="Book cover preview" class="mt-3 h-40 w-28 rounded-lg border border-gray-200 object-cover" onerror="this.classList.add('hidden')">
         </div>
       </div>
       <div class="mb-3">
@@ -733,12 +739,14 @@ function convertHeading(btn, fromH, toH) {
 }
 
 // ── Form submit ────────────────────────────────────────────────────────────
-document.getElementById('bookForm').addEventListener('submit', function () {
+document.getElementById('bookForm').addEventListener('submit', function (event) {
+    if (window.bookCoverUploadPending) { event.preventDefault(); alert('Please wait for the cover image upload to finish.'); return; }
     const textareas = document.querySelectorAll('#chaptersContainer .chapter-content');
     chapterEditors.forEach((editor, i) => {
         if (editor && textareas[i]) textareas[i].value = editor.root.innerHTML;
     });
 });
+document.addEventListener('DOMContentLoaded', setupBookCoverUpload);
 
 // ── Docx import modal ──────────────────────────────────────────────────────
 function openDocxModal() {

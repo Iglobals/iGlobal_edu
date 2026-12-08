@@ -138,6 +138,55 @@
     function openSidebar()  { document.getElementById('adminSidebar').classList.add('open'); document.getElementById('adminScrim').classList.add('open'); }
     function closeSidebar() { document.getElementById('adminSidebar').classList.remove('open'); document.getElementById('adminScrim').classList.remove('open'); }
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSidebar(); });
+
+    window.bookCoverUploadPending = false;
+    function setupBookCoverUpload() {
+        const fileInput = document.getElementById('bookImageFile');
+        const urlInput = document.getElementById('bookImageUrl');
+        const preview = document.getElementById('bookImagePreview');
+        const status = document.getElementById('bookImageStatus');
+        if (!fileInput || !urlInput || !preview || !status) return;
+
+        urlInput.addEventListener('input', () => {
+            const url = urlInput.value.trim();
+            if (url) { preview.src = url; preview.classList.remove('hidden'); }
+            else preview.classList.add('hidden');
+        });
+
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            const allowed = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+            if (!allowed.includes(file.type)) {
+                status.textContent = 'Choose a JPG, PNG, GIF or WebP image.';
+                fileInput.value = '';
+                return;
+            }
+            const localPreview = URL.createObjectURL(file);
+            preview.src = localPreview;
+            preview.classList.remove('hidden');
+            status.textContent = 'Uploading image…';
+            window.bookCoverUploadPending = true;
+            fileInput.disabled = true;
+            const data = new FormData();
+            data.append('image', file);
+            try {
+                const response = await fetch('{{ url_for("admin_upload_image") }}', { method: 'POST', body: data });
+                const result = await response.json();
+                if (!response.ok || !result.url) throw new Error(result.error || 'Upload failed. Please try again.');
+                urlInput.value = result.url;
+                preview.src = result.url;
+                status.textContent = 'Cover uploaded and ready to save.';
+            } catch (error) {
+                preview.src = urlInput.value.trim();
+                if (!urlInput.value.trim()) preview.classList.add('hidden');
+                status.textContent = error.message || 'Upload failed. Please try again.';
+            } finally {
+                window.bookCoverUploadPending = false;
+                fileInput.disabled = false;
+            }
+        });
+    }
 </script>
 {% block extra_js %}{% endblock %}
 </body>

@@ -24,6 +24,7 @@ from flask import current_app, jsonify, request
 from app import app
 import routes as book_routes
 import subscription_routes
+import payments
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,24 @@ def ica_relay_paystack():
 
     if purpose == 'book_purchase':
         if event == 'charge.success':
-            book_routes.handle_book_charge_success(data)
+            result = book_routes.handle_book_charge_success(data)
+            if result is None or result.status == payments.NOT_FOUND:
+                # A reference can be temporarily unavailable during a deploy
+                # or DB delay. Do not acknowledge it as processed; let the
+                # relay retry instead of permanently losing a paid charge.
+                logger.error("Book charge could not be matched; requesting relay retry. reference=%s",
+                             data.get('reference'))
+                return jsonify({"error": "purchase reference not found; retry"}), 503
+            if result.status == payments.AMOUNT_TOO_LOW:
+                logger.critical("Verified charge amount below purchase amount. reference=%s",
+                                data.get('reference'))
+                return jsonify({"error": "paid amount does not match purchase"}), 422
+            if result.status == payments.NOT_SUCCESS:
+                logger.error("charge.success event contained a non-success transaction. reference=%s",
+                             data.get('reference'))
+                return jsonify({"error": "transaction status is not successful"}), 422
+            logger.info("Book charge processed: reference=%s result=%s",
+                        data.get('reference'), result.status)
     elif purpose == 'subscription':
         if event == 'charge.success':
             subscription_routes._apply_successful_charge(data)
@@ -55,5 +73,9 @@ def ica_relay_paystack():
             subscription_routes._mark_cancelled(data)
     else:
         logger.warning("ICA relay event with unknown/missing purpose=%r, event=%s", purpose, event)
+        if event == 'charge.success':
+            # A successful payment event without a route must be retried and
+            # surfaced instead of silently disappearing behind HTTP 200.
+            return jsonify({"error": "successful charge has no recognized purpose; retry"}), 503
 
     return jsonify({"received": True}), 200

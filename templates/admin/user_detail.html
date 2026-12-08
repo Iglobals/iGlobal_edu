@@ -23,6 +23,31 @@
     </div>
 </div>
 
+{% if pending_purchases %}
+<div class="bg-amber-50 border border-amber-200 rounded-lg mb-4 overflow-hidden">
+    <div class="px-4 py-3 border-b border-amber-200">
+        <h2 class="font-bold text-sm text-amber-900">Pending payments</h2>
+        <p class="text-xs text-amber-800 mt-1">These are not counted as paid purchases and do not grant access. Verify with Paystack to recover a completed payment.</p>
+    </div>
+    <div class="divide-y divide-amber-100">
+        {% for purchase in pending_purchases %}
+        <div class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="min-w-0">
+                <p class="font-semibold text-sm text-gray-800">{{ purchase.book.title }}</p>
+                <p class="text-xs text-gray-600">{{ purchase.payment_status|capitalize }} · ₦{{ "{:,.2f}".format(purchase.amount_paid) }} · {{ purchase.created_at.strftime('%b %d, %Y %H:%M UTC') }}</p>
+                {% if purchase.payment_reference %}<p class="text-xs text-gray-500 font-mono">{{ purchase.payment_reference }}</p>{% endif %}
+            </div>
+            {% if purchase.payment_reference %}
+            <form action="{{ url_for('admin_verify_pending_purchase', purchase_id=purchase.id) }}" method="POST" onsubmit="return confirm('Verify this payment directly with Paystack? Access is granted only if Paystack confirms the customer, book, status, and amount.');">
+                <button class="bg-[#6B2D5C] text-white px-3 py-2 rounded-lg text-xs font-semibold">Verify with Paystack</button>
+            </form>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <!-- Purchases -->
     <div class="bg-white rounded-lg shadow">
@@ -40,6 +65,12 @@
                             · {{ 'Book + Exam' if purchase.package == 'book_exam' else 'Book only' }}
                             {% if purchase.payment_reference %}· {{ purchase.payment_reference }}{% endif %}
                         </p>
+                        {% for switch in switch_history.get(purchase.id, []) %}
+                        <p class="text-xs text-purple-700 mt-1">
+                            Switched {{ switch.old_book.title if switch.old_book else 'book' }} → {{ switch.new_book.title if switch.new_book else 'book' }}
+                            by {{ switch.admin.full_name if switch.admin else 'former admin' }} on {{ switch.switched_at.strftime('%b %d, %Y %H:%M UTC') }}
+                        </p>
+                        {% endfor %}
                     </div>
                     <span class="text-sm font-bold text-green-600 flex-shrink-0">₦{{ "{:,.0f}".format(purchase.amount_paid) }}</span>
                 </div>

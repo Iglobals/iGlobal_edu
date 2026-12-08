@@ -2,7 +2,7 @@ from flask import render_template, request, redirect, url_for, flash, jsonify
 from flask_login import login_required, current_user
 from functools import wraps
 from app import app, db
-from models import User, Book, Review, Purchase, ApprovedAgent
+from models import User, Book, Review, Purchase, ApprovedAgent, BookSwitchAudit
 import mongo_books
 from datetime import datetime
 import re
@@ -236,6 +236,13 @@ def admin_users():
 def admin_user_detail(user_id):
     user = User.query.get_or_404(user_id)
     purchases = Purchase.query.filter_by(user_id=user_id, payment_status='success').all()
+    switch_history = {}
+    for purchase in purchases:
+        switch_history[purchase.id] = BookSwitchAudit.query.filter_by(
+            purchase_id=purchase.id).order_by(BookSwitchAudit.switched_at.asc()).all()
+    pending_purchases = Purchase.query.filter_by(user_id=user_id).filter(
+        Purchase.payment_status != 'success'
+    ).order_by(Purchase.created_at.desc()).all()
     reviews = Review.query.filter_by(user_id=user_id).all()
 
     total_spent = sum(p.amount_paid for p in purchases)
@@ -245,8 +252,67 @@ def admin_user_detail(user_id):
     switch_options = [b for b in Book.query.filter_by(is_free=False).order_by(Book.title).all()
                       if b.id not in owned_ids]
 
-    return render_template('admin/user_detail.html', user=user, purchases=purchases, reviews=reviews,
+    return render_template('admin/user_detail.html', user=user, purchases=purchases,
+                           pending_purchases=pending_purchases, reviews=reviews,
+                           switch_history=switch_history,
                            total_spent=total_spent, switch_options=switch_options)
+
+
+@app.route('/admin/purchases/<int:purchase_id>/verify', methods=['POST'])
+@login_required
+@admin_required
+def admin_verify_pending_purchase(purchase_id):
+    """Verify a pending purchase directly with Paystack, then use the same
+    idempotent fulfillment path as callbacks and webhooks."""
+    import requests
+    import payments
+
+    purchase = Purchase.query.get_or_404(purchase_id)
+    back = redirect(url_for('admin_user_detail', user_id=purchase.user_id))
+    if purchase.payment_status == 'success':
+        flash('This purchase is already successful.', 'info')
+        return back
+    if not purchase.payment_reference:
+        flash('This pending purchase has no Paystack reference and cannot be verified.', 'danger')
+        return back
+
+    secret = app.config.get('PAYSTACK_SECRET_KEY', '')
+    if not secret:
+        flash('Paystack verification is not configured on this application.', 'danger')
+        return back
+    try:
+        response = requests.get(
+            f'https://api.paystack.co/transaction/verify/{purchase.payment_reference}',
+            headers={'Authorization': f'Bearer {secret}'}, timeout=12)
+        payload = response.json()
+        tx = payload.get('data') or {}
+        if response.status_code != 200 or not payload.get('status'):
+            app.logger.warning('Admin verification found no Paystack transaction for purchase_id=%s', purchase.id)
+            flash('Paystack could not verify this transaction. No purchase changes were made.', 'warning')
+            return back
+        customer_email = ((tx.get('customer') or {}).get('email') or '').strip().lower()
+        user = db.session.get(User, purchase.user_id)
+        metadata = tx.get('metadata') or {}
+        metadata_user_id = metadata.get('user_id')
+        metadata_book_id = metadata.get('book_id')
+        if (customer_email != (user.email or '').strip().lower()
+                or (metadata_user_id is not None and str(metadata_user_id) != str(user.id))
+                or (metadata_book_id is not None and str(metadata_book_id) != str(purchase.book_id))):
+            app.logger.critical('Paystack transaction identity mismatch for purchase_id=%s', purchase.id)
+            flash('Paystack transaction details do not match this customer and book. No changes were made.', 'danger')
+            return back
+        result = payments.fulfil_charge(tx)
+        if result.ok:
+            flash('Paystack verified the payment and book access has been reconciled.', 'success')
+        elif result.status == payments.AMOUNT_TOO_LOW:
+            flash('Paystack confirms a payment, but its amount is below the expected purchase amount. No access was granted.', 'danger')
+        else:
+            flash(f'Payment was not fulfilled ({result.status}). No access was granted.', 'danger')
+    except Exception:
+        db.session.rollback()
+        app.logger.exception('Admin Paystack verification failed for purchase_id=%s', purchase.id)
+        flash('Could not complete Paystack verification. Please retry later.', 'danger')
+    return back
 
 
 def _regrant_exam_access(record, kind, user, book):
@@ -322,6 +388,12 @@ def admin_switch_purchase(purchase_id):
             db.session.delete(conflict)
             db.session.flush()
 
+        db.session.add(BookSwitchAudit(
+            purchase_id=purchase.id,
+            admin_user_id=current_user.id,
+            old_book_id=old_book.id,
+            new_book_id=new_book.id,
+        ))
         purchase.book_id = new_book.id
 
         # Library: swap the old book's entry for the new one.

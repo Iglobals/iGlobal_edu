@@ -144,6 +144,23 @@ class LibraryItem(db.Model):
     __table_args__ = (db.UniqueConstraint('user_id', 'book_id', name='unique_library_item'),)
 
 
+class BookSwitchAudit(db.Model):
+    """Immutable audit trail for an admin changing the book on a purchase."""
+    __tablename__ = 'book_switch_audits'
+
+    id = db.Column(db.Integer, primary_key=True)
+    purchase_id = db.Column(db.Integer, db.ForeignKey('purchases.id', ondelete='CASCADE'), nullable=False, index=True)
+    admin_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    old_book_id = db.Column(db.Integer, db.ForeignKey('books.id', ondelete='SET NULL'), nullable=True)
+    new_book_id = db.Column(db.Integer, db.ForeignKey('books.id', ondelete='SET NULL'), nullable=True)
+    switched_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    purchase = db.relationship('Purchase', backref=db.backref('book_switches', lazy=True, cascade='all, delete-orphan'))
+    admin = db.relationship('User', foreign_keys=[admin_user_id])
+    old_book = db.relationship('Book', foreign_keys=[old_book_id])
+    new_book = db.relationship('Book', foreign_keys=[new_book_id])
+
+
 class SubscriptionPlan(db.Model):
     """A purchasable Pro plan tier (monthly/annual). Price lives here, not in
     code, so it can be changed without a deploy - see seed_subscription_plans.py."""

@@ -223,8 +223,12 @@ def admin_delete_review(review_id):
 @login_required
 @admin_required
 def admin_users():
-    users = User.query.filter_by(is_admin=False).order_by(User.created_at.desc()).all()
-    return render_template('admin/users.html', users=users)
+    q = request.args.get('q', '').strip()
+    query = User.query.filter_by(is_admin=False)
+    if q:
+        query = query.filter(db.or_(User.email.ilike(f'%{q}%'), User.full_name.ilike(f'%{q}%')))
+    users = query.order_by(User.created_at.desc()).all()
+    return render_template('admin/users.html', users=users, q=q)
 
 @app.route('/admin/users/<int:user_id>')
 @login_required
@@ -236,7 +240,139 @@ def admin_user_detail(user_id):
 
     total_spent = sum(p.amount_paid for p in purchases)
 
-    return render_template('admin/user_detail.html', user=user, purchases=purchases, reviews=reviews, total_spent=total_spent)
+    # Paid books this user does NOT already own - candidates for a "switch".
+    owned_ids = {p.book_id for p in purchases}
+    switch_options = [b for b in Book.query.filter_by(is_free=False).order_by(Book.title).all()
+                      if b.id not in owned_ids]
+
+    return render_template('admin/user_detail.html', user=user, purchases=purchases, reviews=reviews,
+                           total_spent=total_spent, switch_options=switch_options)
+
+
+def _regrant_exam_access(record, kind, user, book):
+    """Grant iTest exam access for `book` after an admin book switch. Uses a
+    fresh event_id because iTest dedupes on it - re-sending the original
+    payment's event_id would be silently ignored. Never raises; returns a
+    short status string for the admin flash message."""
+    import itest_client
+    record.exam_access_granted_at = None
+    record.exam_access_last_error = None
+    if not book.exam_keys:
+        return 'new book has no exam keys'
+    if not itest_client.is_configured():
+        record.exam_access_last_error = 'iTest not configured (ITEST_BASE_URL / ITEST_WEBHOOK_SECRET)'
+        return 'iTest not configured - grant left pending'
+    try:
+        itest_client.grant_exam_access(
+            event_id=f'switch:{kind}:{record.id}:{book.id}:{int(datetime.utcnow().timestamp())}',
+            email=user.email,
+            full_name=user.full_name,
+            exam_keys=book.exam_keys or [],
+            reference=record.payment_reference,
+            book_id=book.id,
+            book_title=book.title,
+        )
+    except Exception as exc:
+        record.exam_access_last_error = f'{datetime.utcnow().isoformat()}Z {exc}'[:2000]
+        return f'iTest grant failed ({exc})'
+    record.exam_access_granted_at = datetime.utcnow()
+    return 'exam access granted on iTest'
+
+
+@app.route('/admin/purchases/<int:purchase_id>/switch', methods=['POST'])
+@login_required
+@admin_required
+def admin_switch_purchase(purchase_id):
+    """Move a successful purchase to a different book - for students who
+    bought the wrong title. Keeps the original payment record/reference;
+    only the book it unlocks changes."""
+    from models import LibraryItem, ReferralCommission, ExamAccessPurchase
+    import exam_packages
+
+    purchase = Purchase.query.get_or_404(purchase_id)
+    back = redirect(url_for('admin_user_detail', user_id=purchase.user_id))
+
+    if purchase.payment_status != 'success':
+        flash('Only successful purchases can be switched.', 'danger')
+        return back
+
+    new_book_id = request.form.get('new_book_id', type=int)
+    new_book = db.session.get(Book, new_book_id) if new_book_id else None
+    if new_book is None:
+        flash('Please choose a book to switch to.', 'danger')
+        return back
+
+    old_book = db.session.get(Book, purchase.book_id)
+    if new_book.id == old_book.id:
+        flash('That is already the book on this purchase.', 'warning')
+        return back
+
+    user = db.session.get(User, purchase.user_id)
+
+    # The user may not already own the target book (unique user+book).
+    conflict = Purchase.query.filter_by(user_id=user.id, book_id=new_book.id).first()
+    if conflict and conflict.payment_status == 'success':
+        flash(f'{user.email} already owns "{new_book.title}".', 'danger')
+        return back
+
+    try:
+        # A leftover pending/failed attempt on the target book would block
+        # the unique constraint - it was never paid, so it's safe to drop.
+        if conflict:
+            db.session.delete(conflict)
+            db.session.flush()
+
+        purchase.book_id = new_book.id
+
+        # Library: swap the old book's entry for the new one.
+        LibraryItem.query.filter_by(user_id=user.id, book_id=old_book.id).delete()
+        if not LibraryItem.query.filter_by(user_id=user.id, book_id=new_book.id).first():
+            db.session.add(LibraryItem(user_id=user.id, book_id=new_book.id))
+
+        # Referral commissions follow the purchase.
+        ReferralCommission.query.filter_by(purchase_id=purchase.id).update({'book_id': new_book.id})
+
+        notes = []
+        if purchase.package == 'book_exam':
+            if exam_packages.offers_exam_package(new_book):
+                notes.append(_regrant_exam_access(purchase, 'purchase', user, new_book))
+            else:
+                notes.append('new book has no exam package, so exam access was NOT transferred')
+
+        # A separately-bought exam upgrade for the old book moves too.
+        upgrade = ExamAccessPurchase.query.filter_by(user_id=user.id, book_id=old_book.id,
+                                                     payment_status='success').first()
+        if upgrade:
+            stale = ExamAccessPurchase.query.filter_by(user_id=user.id, book_id=new_book.id).first()
+            if stale and stale.payment_status != 'success':
+                db.session.delete(stale)
+                db.session.flush()
+                stale = None
+            if stale is None and exam_packages.offers_exam_package(new_book):
+                upgrade.book_id = new_book.id
+                notes.append('exam upgrade: ' + _regrant_exam_access(upgrade, 'upgrade', user, new_book))
+            else:
+                notes.append('exam upgrade could not be moved to the new book')
+
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.exception('Admin purchase switch failed')
+        flash(f'Switch failed: {exc}', 'danger')
+        return back
+
+    app.logger.info('Admin %s switched purchase %s (%s) from book %s to %s',
+                    current_user.email, purchase.id, user.email, old_book.id, new_book.id)
+
+    msg = f'Switched {user.email} from "{old_book.title}" to "{new_book.title}".'
+    if (new_book.price_naira or 0) != (old_book.price_naira or 0):
+        msg += (f' Note: price differs (paid ₦{purchase.amount_paid:,.0f}, '
+                f'new book is ₦{new_book.price_naira or 0:,.0f}).')
+    if notes:
+        msg += ' ' + '; '.join(notes).capitalize() + '.'
+    msg += ' Remember to let the student know.'
+    flash(msg, 'success')
+    return back
 
 
 @app.route('/admin/agents/approved', methods=['GET', 'POST'])

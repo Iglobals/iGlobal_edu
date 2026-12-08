@@ -3,6 +3,17 @@
 {% block page_title %}Users Management{% endblock %}
 
 {% block content %}
+<!-- Search -->
+<form method="GET" action="{{ url_for('admin_users') }}" class="mb-4 flex gap-2">
+    <input type="text" name="q" value="{{ q or '' }}" placeholder="Search by email or name..."
+           class="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#6B2D5C]">
+    <button type="submit" class="bg-[#6B2D5C] text-white px-4 py-2 rounded-lg text-sm font-semibold">Search</button>
+    {% if q %}<a href="{{ url_for('admin_users') }}" class="px-4 py-2 rounded-lg text-sm text-gray-600 border border-gray-300">Clear</a>{% endif %}
+</form>
+{% if q and not users %}
+<p class="text-sm text-gray-500 mb-4">No users match "{{ q }}".</p>
+{% endif %}
+
 <!-- Desktop table -->
 <div class="hidden md:block bg-white rounded-lg shadow overflow-hidden">
     <table class="w-full">

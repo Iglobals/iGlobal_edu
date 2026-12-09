@@ -11,6 +11,7 @@ import payments
 import requests
 import os
 import time
+import re
 from datetime import datetime
 
 @app.route('/')
@@ -230,8 +231,11 @@ def get_chapter(book_id, chapter_index):
         return jsonify({'error': 'Chapter not found'}), 404
 
     html = mongo_books.get_chapter_html(book_id, chapter_index)
-    if html is None:
-        return jsonify({'error': 'Chapter not found'}), 404
+    if not html or not html.strip() or not re.sub(r'<[^>]*>', '', html).replace('&nbsp;', '').strip():
+        # Keep legitimate media-only chapters, but surface missing/empty saved
+        # content instead of returning a successful empty page to the reader.
+        if not html or not re.search(r'<(?:img|table|iframe|video|audio|hr)\b', html, re.IGNORECASE):
+            return jsonify({'error': 'Chapter content is unavailable. Please contact support.'}), 404
 
     resp = jsonify({'html': html, 'total': total})
     resp.headers['Cache-Control'] = 'private, max-age=3600'

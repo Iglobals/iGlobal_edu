@@ -424,6 +424,7 @@
     document.getElementById('bookForm').addEventListener('submit', function(e) {
         if (window.bookCoverUploadPending) { e.preventDefault(); alert('Please wait for the cover image upload to finish.'); return; }
         const type = document.querySelector('input[name="content_type"]:checked').value;
+        const editorHasContent = editor => editor && (editor.getText().trim() || editor.root.querySelector('img,table,iframe,video,audio,hr'));
 
         if (type === 'chapters') {
             const contentTextareas = document.querySelectorAll('.chapter-content');
@@ -432,10 +433,13 @@
                     contentTextareas[index].value = editor.root.innerHTML;
                 }
             });
+            if (!chapterEditors.some(editorHasContent)) { e.preventDefault(); alert('Add content to at least one chapter before saving.'); return; }
         } else if (type === 'whole') {
             document.getElementById('wholeContent').value = wholeEditor.root.innerHTML;
+            if (!editorHasContent(wholeEditor)) { e.preventDefault(); alert('Add book content before saving.'); return; }
         } else if (type === 'docx') {
             if (!docxChapters.length) { e.preventDefault(); alert('Please upload a .docx file first.'); return; }
+            if (!docxContents.some(content => content && (content.replace(/<[^>]*>/g, '').trim() || /<(img|table|iframe|video|audio|hr)\b/i.test(content)))) { e.preventDefault(); alert('The uploaded document has no readable chapter content.'); return; }
             const container = document.getElementById('docxHiddenFields');
             container.innerHTML = '';
             docxChapters.forEach((title, i) => {

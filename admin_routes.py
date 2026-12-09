@@ -8,6 +8,51 @@ from datetime import datetime
 import re
 import io
 import os
+from html import unescape
+
+
+def _has_book_content(value):
+    """Treat Quill's empty <p><br></p> as empty, but allow image/table content."""
+    value = value or ''
+    text = unescape(re.sub(r'<[^>]*>', '', value))
+    if re.sub(r'[\s\u00a0\u200b]+', '', text):
+        return True
+    return bool(re.search(r'<(?:img|table|iframe|video|audio|hr)\b', value, re.IGNORECASE))
+
+
+def _chapter_form_data(titles, contents):
+    chapters, content = [], []
+    row_count = max(len(titles), len(contents))
+    for i in range(row_count):
+        title = (titles[i] if i < len(titles) else '').strip()
+        body = (contents[i] if i < len(contents) else '').strip()
+        if not title and not _has_book_content(body):
+            continue
+        if not _has_book_content(body):
+            raise ValueError(f'Chapter {title or i + 1} has no content. Add its content or remove the empty chapter.')
+        chapters.append(title or f'Chapter {len(chapters) + 1}')
+        content.append(body)
+    if not content:
+        raise ValueError('Add content to at least one chapter before saving this book.')
+    return chapters, content
+
+
+def _persist_book_content(book_id, content, previous_pages=None):
+    """Coordinate Mongo page writes with the SQL metadata commit, compensating
+    Mongo if either side fails so the book cannot silently publish empty pages."""
+    try:
+        mongo_books.replace_all_chapters(book_id, content)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        try:
+            if previous_pages is None:
+                mongo_books.delete_book(book_id)
+            else:
+                mongo_books.replace_book_pages(book_id, previous_pages)
+        except Exception:
+            app.logger.exception('Failed to restore Mongo book content after save failure; book_id=%s', book_id)
+        raise
 
 def admin_required(f):
     @wraps(f)
@@ -74,17 +119,29 @@ def admin_create_book():
         # Process content
         content_type = request.form.get('content_type')
         
-        if content_type == 'chapters':
-            # Get chapters and content arrays
+        if content_type in ('chapters', 'docx'):
+            # Both editor modes submit aligned chapter title/content arrays.
             chapter_titles = request.form.getlist('chapter_titles[]')
             chapter_contents = request.form.getlist('chapter_contents[]')
-
-            chapters = [title.strip() for title in chapter_titles if title.strip()]
-            content = [content.strip() for content in chapter_contents if content.strip()]
+            try:
+                chapters, content = _chapter_form_data(chapter_titles, chapter_contents)
+            except ValueError as exc:
+                flash(str(exc), 'danger')
+                return redirect(url_for('admin_create_book'))
         else:
             # Whole content - try to split by chapters automatically
             whole_content = request.form.get('whole_content', '')
+            if not _has_book_content(whole_content):
+                flash('Add book content before saving. The book was not created.', 'danger')
+                return redirect(url_for('admin_create_book'))
             chapters, content = process_whole_content(whole_content)
+            if not content or not any(_has_book_content(part) for part in content):
+                flash('Add book content before saving. The book was not created.', 'danger')
+                return redirect(url_for('admin_create_book'))
+
+        if not content or not any(_has_book_content(part) for part in content):
+            flash('Add book content before saving. The book was not created.', 'danger')
+            return redirect(url_for('admin_create_book'))
 
         book = Book(
             title=title,
@@ -98,9 +155,13 @@ def admin_create_book():
         )
 
         db.session.add(book)
-        db.session.commit()  # need book.id before writing to Mongo
-
-        mongo_books.replace_all_chapters(book.id, content)
+        try:
+            db.session.flush()  # reserve the id before writing its Mongo pages
+            _persist_book_content(book.id, content)
+        except Exception:
+            app.logger.exception('Admin book creation failed while saving content')
+            flash('The book could not be saved completely. Please try again; no partial book was published.', 'danger')
+            return redirect(url_for('admin_create_book'))
 
         flash(f'Book "{title}" created successfully!', 'success')
         return redirect(url_for('admin_books'))
@@ -125,12 +186,20 @@ def admin_edit_book(book_id):
         # Update chapters and content
         chapter_titles = request.form.getlist('chapter_titles[]')
         chapter_contents = request.form.getlist('chapter_contents[]')
+        try:
+            chapters, content = _chapter_form_data(chapter_titles, chapter_contents)
+        except ValueError as exc:
+            flash(str(exc), 'danger')
+            return redirect(url_for('admin_edit_book', book_id=book.id))
 
-        book.chapters = [title.strip() for title in chapter_titles if title.strip()]
-        content = [content.strip() for content in chapter_contents if content.strip()]
-
-        db.session.commit()
-        mongo_books.replace_all_chapters(book.id, content)
+        previous_pages = mongo_books.get_book_pages(book.id)
+        book.chapters = chapters
+        try:
+            _persist_book_content(book.id, content, previous_pages=previous_pages)
+        except Exception:
+            app.logger.exception('Admin book edit failed while saving content; book_id=%s', book.id)
+            flash('The book could not be saved completely. Please try again; the previous content was restored.', 'danger')
+            return redirect(url_for('admin_edit_book', book_id=book.id))
 
         flash(f'Book "{book.title}" updated successfully!', 'success')
         return redirect(url_for('admin_books'))

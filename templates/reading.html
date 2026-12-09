@@ -488,7 +488,10 @@ async function fetchChapter(idx) {
     if (chapterCache[idx] !== undefined) return chapterCache[idx];
     try {
         const r = await fetch(`/api/book/{{ book.id }}/chapter/${idx}`);
-        if (!r.ok) throw new Error('fetch failed');
+        if (!r.ok) {
+            if (r.status === 404) return '<p style="color:#7c2d12;">This book chapter has no saved content yet. Please contact support.</p>';
+            throw new Error('fetch failed');
+        }
         const data = await r.json();
         chapterCache[idx] = data.html;
         return data.html;

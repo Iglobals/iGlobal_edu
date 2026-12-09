@@ -745,6 +745,8 @@ document.getElementById('bookForm').addEventListener('submit', function (event) 
     chapterEditors.forEach((editor, i) => {
         if (editor && textareas[i]) textareas[i].value = editor.root.innerHTML;
     });
+    const hasContent = chapterEditors.some(editor => editor && (editor.getText().trim() || editor.root.querySelector('img,table,iframe,video,audio,hr')));
+    if (!hasContent) { event.preventDefault(); alert('Add content to at least one chapter before saving.'); }
 });
 document.addEventListener('DOMContentLoaded', setupBookCoverUpload);
 

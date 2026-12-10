@@ -5,6 +5,7 @@ Main application file
 
 from flask import Flask
 import os
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from extensions import db, login_manager, init_mongo
 from flask_migrate import Migrate
@@ -57,7 +58,15 @@ app.config['STUDYNEAT_CLIENT_SECRET'] = os.environ.get('STUDYNEAT_CLIENT_SECRET'
 # iTest exam-access webhook — e-library fires this after a book + exam purchase.
 # ITEST_WEBHOOK_SECRET here must equal iTest's IGS_WEBHOOK_SECRET.
 # If blank, exam grants are left pending and retried later (no break in payment).
-app.config['ITEST_BASE_URL'] = os.environ.get('ITEST_BASE_URL', '')
+itest_base_url = os.environ.get('ITEST_BASE_URL', '').strip().rstrip('/')
+# Existing Vercel deployments may still define the retired iTest Vercel host.
+# Route only that specific legacy value to the current iTest domain; preserve
+# other configured iTest hosts.
+if not itest_base_url or (urlsplit(itest_base_url).hostname or '').lower() in {
+    'itest-seven.vercel.app', 'www.itest-seven.vercel.app'
+}:
+    itest_base_url = 'https://itest.ng'
+app.config['ITEST_BASE_URL'] = itest_base_url
 app.config['ITEST_WEBHOOK_SECRET'] = os.environ.get('ITEST_WEBHOOK_SECRET', '')
 
 # iGlobals Central Auth (ICA) configuration

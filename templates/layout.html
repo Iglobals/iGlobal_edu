@@ -368,11 +368,27 @@
             </div>
         </div>
         <div class="border-t border-purple-800 pt-8 flex flex-col md:flex-row justify-between items-center text-sm text-purple-300">
-            <p>&copy; 2026 iGlobals Educational Services. All rights reserved.</p>
+            <p>&copy; <span id="copyright-year">{{ copyright_year }}</span> iGlobals Educational Services. All rights reserved.</p>
             <p class="mt-2 md:mt-0">Empowering Education Worldwide</p>
         </div>
     </div>
 </footer>
+
+<script>
+    // A restored/cached page should also reflect the year in Nigeria.
+    function refreshCopyrightYear() {
+        const year = document.getElementById('copyright-year');
+        if (!year) return;
+        try {
+            year.textContent = new Intl.DateTimeFormat('en-GB', {
+                year: 'numeric', timeZone: 'Africa/Lagos'
+            }).format(new Date());
+        } catch (_) { /* Keep the server-rendered year if Intl is unavailable. */ }
+    }
+    refreshCopyrightYear();
+    window.addEventListener('pageshow', refreshCopyrightYear);
+    document.addEventListener('visibilitychange', refreshCopyrightYear);
+</script>
 
 <script>
     lucide.createIcons();

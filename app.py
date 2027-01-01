@@ -4,6 +4,7 @@ Main application file
 """
 
 from flask import Flask
+from datetime import datetime, timedelta, timezone
 import os
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
@@ -15,6 +16,14 @@ load_dotenv()
 
 # Initialize Flask app
 app = Flask(__name__)
+
+
+@app.context_processor
+def inject_copyright_year():
+    # Compute on every render, including warm serverless invocations.
+    # Nigeria uses West Africa Time (UTC+1) throughout the year.
+    return {'copyright_year': datetime.now(timezone(timedelta(hours=1))).year}
+
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-production')
 database_url = os.environ.get('DATABASE_URL', 'postgresql://localhost/iglobals_db')
 # Force the psycopg2 driver explicitly - requirements.txt only installs

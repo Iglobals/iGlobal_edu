@@ -4,6 +4,7 @@ Run with: python -m unittest discover -s tests -p 'test_agent_readiness.py'
 Uses an isolated local database; no network or production data.
 """
 import json
+from datetime import datetime, timezone
 import os
 import tempfile
 import unittest
@@ -112,6 +113,21 @@ class AgentReadinessTests(unittest.TestCase):
                     no_match = self.client.get(path, headers={"Accept": "application/json"})
                     self.assertEqual(no_match.status_code, 406)
                     self.assertIn("Accept", no_match.vary)
+
+    def test_public_footer_rolls_over_at_nigerian_new_year(self):
+        # Both requests use the same loaded Flask app (warm worker).
+        before = datetime(2027, 12, 31, 22, 59, 59, tzinfo=timezone.utc)
+        after = datetime(2027, 12, 31, 23, 0, tzinfo=timezone.utc)
+        with patch('app.datetime') as clock:
+            for instant, expected in ((before, '2027'), (after, '2028')):
+                clock.now.side_effect = lambda tz: instant.astimezone(tz)
+                for path in ('/', '/about', '/services', '/contact', '/privacy', '/search'):
+                    with self.subTest(path=path, year=expected):
+                        response = self.client.get(path, headers={'Accept': HTML})
+                        self.assertEqual(response.status_code, 200)
+                        soup = BeautifulSoup(response.data, 'html.parser')
+                        self.assertEqual(soup.select_one('footer #copyright-year').get_text(strip=True), expected)
+                        self.assertIn('All rights reserved.', soup.footer.get_text())
 
     def test_home_metadata_and_semantics(self):
         response = self.client.get("/")
